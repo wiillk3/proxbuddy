@@ -22,9 +22,8 @@
 ## Python
 iOS CPython (BeeWare) has no `_posixsubprocess`, `_multiprocessing`, `cryptography`, `numpy`, or `pyaudio`. Checked the current Iceman `pyscripts/` plus the bundled copies after `build_pm3_ios.sh`.
 
-Still broken:
-- [ ] **`fm11rf08s_recovery.py` / `fm11rf08s_full.py`** — they `subprocess.run` the `staticnested_*` tools. Those are already built as dylibs, but `pm3_resources_ios.py` is not in git (`pyscripts/` is gitignored) and `build_pm3_ios.sh` looks for the shim *after* overwriting that folder, so the inject never lands. Keep the shim in `patches/` and copy it in after the Iceman tree.
-- [ ] **`mfulc_counterfeit_recovery.py`** — same tool-dylib path (`mfulc_des_brute`). Also uses `subprocess.Popen`, so patching only `subprocess.run` is not enough.
+Still broken / unverified:
+- [ ] **Verify on device: `fm11rf08s_recovery.py` / `fm11rf08s_full.py` / `mfulc_counterfeit_recovery.py`.** The shim is now tracked at `patches/pyscripts/pm3_resources_ios.py` and installed by `scripts/install_ios_pyscripts.sh`. On iOS it hooks `pm3_resources.find_tool` and `subprocess.run` to call the tool frameworks in-process through ctypes. Tested on macOS with a fake tool only. `mfulc --cuda` still needs `subprocess.Popen` and stays unsupported.
 - [ ] **`ntag22x_libsuncmac.py` / `ntag22x_suncmac_recovery.py`** — needs pip `cryptography` (AES-CMAC) and `multiprocessing.Process`.
 - [ ] **`theremin.py`** — `numpy` + `pyaudio`. Not an iOS port without rewriting audio. Low priority.
 

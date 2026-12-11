@@ -53,9 +53,9 @@
      // Save settings if not loaded from settings json file.
 --- a/client/include/pm3.h
 +++ b/client/include/pm3.h
-@@ -21,6 +21,7 @@
- typedef struct pm3_device pm3;
- 
+@@ -24,6 +24,7 @@
+ // Returns NULL if the port can't be opened or the device doesn't answer.
+ // With port NULL, starts offline and never fails; `hw connect -p <port>` connects later.
  pm3 *pm3_open(const char *port);
 +void pm3_show_banner(void);
  int pm3_console(pm3 *dev, const char *cmd, bool capture, bool quiet);

@@ -267,6 +267,9 @@ struct ScriptBrowserView: View {
         let name: String        // without extension — used as the run argument
         let ext:  String        // "lua", "py", "cmd"
         let url:  URL
+        /// Imported into `$HOME/.proxmark3`, not part of the app bundle. A user
+        /// script with the same name as a bundled one is the one pm3 runs.
+        let isUser: Bool
 
         var displayName: String { name }
 
@@ -331,8 +334,10 @@ struct ScriptBrowserView: View {
                                             }
                                             .buttonStyle(.plain)
                                             .contextMenu {
-                                                Button(role: .destructive) { deleteScript(script) } label: {
-                                                    Label("Delete", systemImage: "trash")
+                                                if script.isUser {
+                                                    Button(role: .destructive) { deleteScript(script) } label: {
+                                                        Label("Delete", systemImage: "trash")
+                                                    }
                                                 }
                                             }
                                             if idx < group.count - 1 {
@@ -393,6 +398,11 @@ struct ScriptBrowserView: View {
                     Text(".\(script.ext)")
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.secondary)
+                    if script.isUser {
+                        Text("imported")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.hackerGreen)
+                    }
                 }
             }
             Spacer(minLength: 0)
@@ -423,12 +433,12 @@ struct ScriptBrowserView: View {
             var installed = 0
             for url in urls {
                 let ext = url.pathExtension.lowercased()
-                guard ["lua", "cmd"].contains(ext) else {
+                guard Self.scriptDirs.contains(where: { $0.ext == ext }) else {
                     importFailed = true
-                    importMessage = "Unsupported type .\(ext) — use .lua or .cmd"
+                    importMessage = "Unsupported type .\(ext) — use .lua, .py or .cmd"
                     return
                 }
-                performInstall(url: url)
+                try performInstall(url: url)
                 installed += 1
             }
             if installed > 0 {
@@ -442,28 +452,33 @@ struct ScriptBrowserView: View {
         }
     }
 
-    private func performInstall(url: URL) {
+    /// Script folders the client searches, by extension.
+    nonisolated static let scriptDirs: [(subdir: String, ext: String)] = [
+        ("luascripts", "lua"), ("pyscripts", "py"), ("cmdscripts", "cmd"),
+    ]
+
+    /// Installs into `$HOME/.proxmark3/<subdir>/`, the user directory that
+    /// pm3's `searchFile` checks before the app bundle.
+    private func performInstall(url: URL) throws {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
 
-        let ext    = url.pathExtension.lowercased()
-        let subdir: String
-        switch ext {
-        case "py":  subdir = "pyscripts"
-        case "cmd": subdir = "cmdscripts"
-        default:    subdir = "luascripts"
-        }
-        let destDir = URL(fileURLWithPath: PM3HomeSetup.documentsPath)
+        let ext = url.pathExtension.lowercased()
+        guard let subdir = Self.scriptDirs.first(where: { $0.ext == ext })?.subdir else { return }
+        let fm = FileManager.default
+        let destDir = URL(fileURLWithPath: PM3HomeSetup.userDirectoryPath)
             .appendingPathComponent(subdir)
-        try? FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
         let dest = destDir.appendingPathComponent(url.lastPathComponent)
-        try? FileManager.default.removeItem(at: dest)
-        try? FileManager.default.copyItem(at: url, to: dest)
+        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+        try fm.copyItem(at: url, to: dest)
     }
 
     private func deleteScript(_ script: ScriptEntry) {
+        guard script.isUser else { return }
         try? FileManager.default.removeItem(at: script.url)
-        scripts.removeAll { $0.id == script.id }
+        // A bundled script of the same name may now be visible again.
+        Task { await loadScripts() }
     }
 
     // MARK: - Load
@@ -471,16 +486,17 @@ struct ScriptBrowserView: View {
     private func loadScripts() async {
         isLoading = true
         scripts = await Task.detached(priority: .userInitiated) {
-            let bases = [Bundle.main.resourcePath ?? "", PM3HomeSetup.documentsPath]
+            // Same precedence as pm3's searchFile: user directory, then bundle.
+            let bases: [(path: String, isUser: Bool)] = [
+                (PM3HomeSetup.userDirectoryPath, true),
+                (Bundle.main.resourcePath ?? "", false),
+            ]
             let fm   = FileManager.default
             var entries: [ScriptEntry] = []
             var seen = Set<String>()
-            let scriptDirs: [(subdir: String, ext: String)] = [
-                ("luascripts", "lua"), ("pyscripts", "py"), ("cmdscripts", "cmd"),
-            ]
-            for base in bases {
+            for (base, isUser) in bases {
                 guard !base.isEmpty else { continue }
-                for (subdir, ext) in scriptDirs {
+                for (subdir, ext) in ScriptBrowserView.scriptDirs {
                     let dir  = URL(fileURLWithPath: "\(base)/\(subdir)")
                     guard let files = try? fm.contentsOfDirectory(
                         at: dir, includingPropertiesForKeys: nil,
@@ -492,11 +508,12 @@ struct ScriptBrowserView: View {
                         let uniqueKey = "\(ext):\(name)"
                         if !seen.contains(uniqueKey) {
                             seen.insert(uniqueKey)
-                            entries.append(ScriptEntry(name: name, ext: ext, url: url))
+                            entries.append(ScriptEntry(name: name, ext: ext, url: url, isUser: isUser))
                         }
                     }
                 }
             }
+            entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             return entries
         }.value
         isLoading = false

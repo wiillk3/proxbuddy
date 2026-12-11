@@ -23,6 +23,8 @@
 #     libc exit() so the in-process client cannot terminate the iOS app.
 #   - patches/ios-pm3-startup-banner.patch compiles the interactive ASCII banner
 #     into LIBPM3 and enables ANSI/emoji so ProxBuddy can print it after connect.
+#   - patches/ios-pm3-cmdscript-run.patch runs queued .cmd scripts from
+#     pm3_console(), since ProxBuddy never enters the client's main_loop().
 #   - Client version is snapshotted from the Iceman clone *before* iOS patches
 #     (out-of-tree CMake is not a git repo, so mkversion.sh would otherwise emit
 #     "Iceman/master/release (git)").
@@ -85,6 +87,7 @@ PM3_PATCHED_FILES=(
     client/src/comms.c
     client/src/cmdscript.c
     client/src/proxmark3.c
+    client/src/proxmark3.h
     client/include/pm3.h
 )
 APPLIED_PATCHES=()
@@ -372,6 +375,12 @@ echo "==> Applying iOS startup-banner patch..."
 apply_pm3_patch "$SCRIPT_DIR/patches/ios-pm3-startup-banner.patch"
 echo "==> startup-banner patch applied."
 
+# ProxBuddy drives the client through pm3_console() and never runs main_loop(),
+# which is what normally executes a queued `script run foo.cmd`.
+echo "==> Applying iOS cmd-script runner patch..."
+apply_pm3_patch "$SCRIPT_DIR/patches/ios-pm3-cmdscript-run.patch"
+echo "==> cmd-script runner patch applied."
+
 # ── CMake configure ───────────────────────────────────────────────────────────
 # No -DCMAKE_TOOLCHAIN_FILE — that's intentional. See header comment.
 # CLIENT_CFLAGS force-includes the exit() redirect so libc exit() inside the
@@ -489,38 +498,11 @@ awk -f "$PM3_SRC/client/default_keys_dic2lua.awk" \
     "$PM3_SRC/client/dictionaries/mfc_default_keys.dic" \
     > "$PM3_RES_DEST/lualibs/mfc_default_keys.lua"
 
-# ── Install iOS Python shim into pyscripts ────────────────────────────────────
-# Copies pm3_resources_ios.py and patches key scripts to use it on iOS.
+# ── Adapt pyscripts for iOS ──────────────────────────────────────────────────
+# Must run after the copy above, which replaces pyscripts/ wholesale. The shim
+# itself lives in patches/pyscripts/ so it survives that copy.
 
-IOS_SHIM="$SCRIPT_DIR/ProxBuddy/Resources/pyscripts/pm3_resources_ios.py"
-if [ -f "$IOS_SHIM" ]; then
-    echo "==> Installing iOS Python shim..."
-    cp "$IOS_SHIM" "$PM3_RES_DEST/pyscripts/pm3_resources_ios.py"
-
-    # Inject iOS platform check at the top of scripts that use subprocess
-    IOS_HEADER='import sys as _sys\nif hasattr(_sys, "implementation") and _sys.platform == "ios":\n    from pm3_resources_ios import find_tool, find_dict, run_tool\n    import subprocess as _sp; _sp.run = run_tool\n'
-
-    for script in fm11rf08s_recovery.py fm11rf08s_full.py mfulc_counterfeit_recovery.py; do
-        TARGET="$PM3_RES_DEST/pyscripts/$script"
-        if [ -f "$TARGET" ]; then
-            # Only inject if not already patched
-            if ! grep -q "pm3_resources_ios" "$TARGET" 2>/dev/null; then
-                echo "    Patching $script for iOS..."
-                printf '%b\n' "$IOS_HEADER" | cat - "$TARGET" > "$TARGET.tmp"
-                mv "$TARGET.tmp" "$TARGET"
-            fi
-        fi
-    done
-fi
-
-# findbits.py prints usage then os._exit(), which would kill the in-process app
-# even after wrapping os._exit in cmdscript.c (defense in depth / older dylibs).
-FINDBITS="$PM3_RES_DEST/pyscripts/findbits.py"
-if [ -f "$FINDBITS" ] && grep -q 'os._exit' "$FINDBITS"; then
-    echo "==> Patching findbits.py os._exit → sys.exit..."
-    sed -i.bak 's/os\._exit(True)/sys.exit(1)/' "$FINDBITS"
-    rm -f "$FINDBITS.bak"
-fi
+bash "$SCRIPT_DIR/scripts/install_ios_pyscripts.sh" "$PM3_RES_DEST/pyscripts"
 
 # ── Cross-compile helper tools for iOS ────────────────────────────────────────
 # These are standalone C tools that pm3 pyscripts call via subprocess.

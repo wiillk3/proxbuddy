@@ -1,0 +1,76 @@
+--- a/client/src/proxmark3.c
++++ b/client/src/proxmark3.c
+@@ -460,6 +460,50 @@
+         return cmdscriptfile_stayafter;
+     else
+         return true;
++}
++
++// ProxBuddy (libpm3): the host drives the client one command at a time through
++// pm3_console() and never runs main_loop(), so `script run foo.cmd` would only
++// queue the file. Run whatever is queued now, line by line, as main_loop does.
++int pm3_run_queued_cmdscripts(void) {
++    int ret = PM3_SUCCESS;
++    char buf[256];
++    while (current_cmdscriptfile()) {
++        memset(buf, 0, sizeof(buf));
++        if (fgets(buf, sizeof(buf), current_cmdscriptfile()) == NULL) {
++            pop_cmdscriptfile();
++            continue;
++        }
++        str_cleanrn(buf, sizeof(buf));
++
++        char *cmd = buf;
++        while ((*cmd != '\0') && isspace((unsigned char)*cmd)) {
++            cmd++;
++        }
++        size_t l = strlen(cmd);
++        while ((l > 0) && isspace((unsigned char)cmd[l - 1])) {
++            cmd[--l] = '\0';
++        }
++        if (cmd[0] == '\0') {
++            continue;
++        }
++
++        prompt_set();
++        char prompt[PROXPROMPT_MAX_SIZE] = {0};
++        prompt_compose(prompt, sizeof(prompt), PROXPROMPT_CTX_SCRIPTFILE, prompt_dev, prompt_net, true);
++        char prompt_filtered[PROXPROMPT_MAX_SIZE] = {0};
++        memcpy_filter_rlmarkers(prompt_filtered, prompt, sizeof(prompt_filtered));
++        PrintAndLogEx(NORMAL, "%s%s", prompt_filtered, cmd);
++
++        ret = CommandReceived(cmd);
++        if ((ret == PM3_EFATAL) || (ret == PM3_SQUIT)) {
++            while (current_cmdscriptfile()) {
++                pop_cmdscriptfile();
++            }
++            break;
++        }
++    }
++    return ret;
+ }
+ 
+ // Main thread of PM3 Client
+--- a/client/src/proxmark3.h
++++ b/client/src/proxmark3.h
+@@ -60,6 +60,7 @@
+ #endif
+ 
+ int push_cmdscriptfile(char *path, bool stayafter);
++int pm3_run_queued_cmdscripts(void);
+ int flash_pm3(char *serial_port_name, uint8_t num_files, const char *filenames[], bool can_write_bl, bool force);
+ const char *get_my_executable_path(void);
+ const char *get_my_executable_directory(void);
+--- a/client/src/pm3.c
++++ b/client/src/pm3.c
+@@ -112,6 +112,10 @@
+     }
+     pm3_ios_exit_armed = 1;
+     int ret = CommandReceived(cmd);
++    // `script run foo.cmd` only queues the file; run it here (no main_loop on iOS).
++    if (ret == PM3_SUCCESS) {
++        ret = pm3_run_queued_cmdscripts();
++    }
+     pm3_ios_exit_armed = 0;
+     g_printAndLog = prev_printAndLog;
+     return ret;

@@ -385,17 +385,9 @@ enum PM3HomeSetup {
             try? fm.createSymbolicLink(atPath: dst, withDestinationPath: src)
         }
         #else
-        // Copy bundle resources on first launch
-        let sentinel = pm3Dir.appendingPathComponent(".resources_installed")
-        if !fm.fileExists(atPath: sentinel.path) {
-            for name in ["luascripts", "dictionaries", "cmdscripts", "lualibs", "pyscripts"] {
-                if let src = Bundle.main.url(forResource: name, withExtension: nil) {
-                    let dst = pm3Dir.appendingPathComponent(name)
-                    if !fm.fileExists(atPath: dst.path) { try? fm.copyItem(at: src, to: dst) }
-                }
-            }
-            fm.createFile(atPath: sentinel.path, contents: nil)
-        }
+        // The client reads bundled scripts and dictionaries straight from the
+        // .app (exec dir) and user ones from userDirectoryPath. Nothing to copy.
+        migrateLegacyResourceCopies(pm3Dir: pm3Dir)
         #endif
 
         // Hardnested tables cannot live in the bundle as `resources/` (iOS codesign
@@ -469,5 +461,69 @@ enum PM3HomeSetup {
     static var documentsPath: String {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("pm3").path
+    }
+
+    /// `$HOME/.proxmark3`, the client's user directory (HOME is Documents).
+    /// `searchFile` checks `<this>/luascripts/`, `cmdscripts/`, `pyscripts/`,
+    /// `dictionaries/` before the app bundle, and `cmdscript.c` puts
+    /// `<this>/pyscripts` on `sys.path`. User scripts belong here; anything
+    /// under `documentsPath/<subdir>/` is invisible to `script run`.
+    static var userDirectoryPath: String {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent(".proxmark3").path
+    }
+
+    /// Earlier builds copied the bundled script and dictionary trees into
+    /// `Documents/pm3/` on first launch, and imported scripts went there too.
+    /// The client never searched those folders. Drop files that are unchanged
+    /// bundle copies and move everything else to `userDirectoryPath`, where
+    /// the client does look. A folder is only removed once nothing is left
+    /// that could not be moved.
+    private static func migrateLegacyResourceCopies(pm3Dir: URL) {
+        let fm = FileManager.default
+        let userDir = URL(fileURLWithPath: userDirectoryPath)
+        var everythingHandled = true
+
+        for name in ["luascripts", "dictionaries", "cmdscripts", "lualibs", "pyscripts"] {
+            let legacy = pm3Dir.appendingPathComponent(name).standardizedFileURL
+            guard fm.fileExists(atPath: legacy.path) else { continue }
+            let bundled = Bundle.main.url(forResource: name, withExtension: nil)
+            let target = userDir.appendingPathComponent(name)
+            var leftover = false
+
+            let files = fm.enumerator(at: legacy, includingPropertiesForKeys: [.isRegularFileKey])
+            while let file = files?.nextObject() as? URL {
+                guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                      !file.pathComponents.contains("__pycache__") else { continue }
+                let path = file.standardizedFileURL.path
+                guard path.hasPrefix(legacy.path + "/") else { leftover = true; continue }
+                let rel = String(path.dropFirst(legacy.path.count + 1))
+
+                if let bundled,
+                   fm.contentsEqual(atPath: path, andPath: bundled.appendingPathComponent(rel).path) {
+                    continue
+                }
+                let dest = target.appendingPathComponent(rel)
+                do {
+                    guard !fm.fileExists(atPath: dest.path) else { leftover = true; continue }
+                    try fm.createDirectory(at: dest.deletingLastPathComponent(),
+                                           withIntermediateDirectories: true)
+                    try fm.moveItem(at: file, to: dest)
+                } catch {
+                    NSLog("[ProxBuddy] could not move \(path) to \(dest.path): \(error)")
+                    leftover = true
+                }
+            }
+
+            if leftover {
+                everythingHandled = false
+            } else {
+                try? fm.removeItem(at: legacy)
+            }
+        }
+
+        if everythingHandled {
+            try? fm.removeItem(at: pm3Dir.appendingPathComponent(".resources_installed"))
+        }
     }
 }

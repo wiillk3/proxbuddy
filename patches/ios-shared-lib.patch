@@ -1,7 +1,7 @@
 --- a/client/CMakeLists.txt
 +++ b/client/CMakeLists.txt
 @@ -132,9 +132,13 @@
- endif (NOT SKIPBT EQUAL 1)
+ endif()
  
  if (NOT SKIPPYTHON EQUAL 1)
 -    pkg_search_module(PYTHON3 QUIET ${PYTHON3_PKGCONFIG})
