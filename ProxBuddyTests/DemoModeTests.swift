@@ -97,19 +97,19 @@ struct DemoFilesOverlayTests {
         let vm = DumpManagerViewModel()
         vm.showDemoSample = false
         vm.refresh()
-        #expect(!vm.groups.contains(where: \.isDemoSample))
+        #expect(!vm.groups.contains(where: { $0.isDemoSample }))
 
         vm.showDemoSample = true
         vm.refresh()
-        let demo = try #require(vm.groups.first(where: \.isDemoSample))
+        let demo = try #require(vm.groups.first(where: { $0.isDemoSample }))
         #expect(demo.id == DemoSampleDump.groupID)
         #expect(demo.uid == "DE AD C0 DE")
 
         vm.delete(demo)
-        #expect(vm.groups.contains(where: \.isDemoSample))
+        #expect(vm.groups.contains(where: { $0.isDemoSample }))
 
         vm.showDemoSample = false
         vm.refresh()
-        #expect(!vm.groups.contains(where: \.isDemoSample))
+        #expect(!vm.groups.contains(where: { $0.isDemoSample }))
     }
 }

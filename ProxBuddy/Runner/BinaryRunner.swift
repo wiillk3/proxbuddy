@@ -85,8 +85,11 @@ final class BinaryRunner: ObservableObject {
     var isAttached: Bool { isRunning || processStatus == "Paused" }
 
     /// True when libpm3 dialed `tcp:host:port` itself rather than going through the
-    /// BLE loopback relay, which is the only link cleared for flashing.
+    /// BLE loopback relay.
     var isOnTCP: Bool { isAttached && portMasterFD < 0 }
+
+    /// True when libpm3 talks through the BLE loopback relay.
+    var isOnBLE: Bool { isAttached && portMasterFD >= 0 }
 
     // libpm3 command pump
     fileprivate var pm3Console: PM3ConsoleFunc?

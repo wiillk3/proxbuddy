@@ -3,8 +3,9 @@
 Working plan for making ProxBuddy flash Proxmark5 ARM firmware (`fullimage.elf`,
 later `bootrom.elf`) over BLE or Wi-Fi. BWM/ESP32 OTA is out of scope.
 
-> **Status (2026-09-17):** Wi-Fi flashing works end to end. BLE flashing is
-> parked and blocked in the UI — see "Amendment" under *Direction* below.
+> **Status (2026-09-17):** Wi-Fi flashing works end to end. BLE flashing was
+> parked here; it continued in `ble-flashing-plan.md` and merged upstream
+> 2026-12-09 (#3996).
 
 Repos (local `wireless-device-flashing` branches, not pushed):
 

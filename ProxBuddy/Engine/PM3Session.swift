@@ -345,21 +345,17 @@ final class PM3Session: ObservableObject, Identifiable {
 
     /// Why flashing is refused right now, or nil if it can proceed.
     ///
-    /// Wi-Fi only, deliberately. Over BLE the bootrom answers but loses bytes
-    /// part-way through the transfer, and a short write leaves an OS that will not
-    /// boot — recoverable only over USB. Wi-Fi gives libpm3 a real `tcp:host:port`
-    /// stream, which is the path that flashes reliably.
+    /// Same rules as the desktop client: flash over whichever link is up, BLE or
+    /// Wi-Fi. The client itself refuses a wireless flash when the bootrom lacks
+    /// the BWM stream, and writes nothing in that case.
     var flashBlockedReason: String? {
         #if targetEnvironment(simulator)
         return nil   // simulator flashes a USB Proxmark via the host binary
         #else
-        guard let endpoint = wifiEndpoint else {
-            return "Flashing needs Wi-Fi. In Connection, pick Wi-Fi and use \"Join network\" to put the BWM on your network."
+        if runner.isOnTCP || runner.isOnBLE {
+            return nil
         }
-        guard selectedTransportMode == .wifi, runner.isOnTCP else {
-            return "Flashing needs Wi-Fi. In Connection, pick Wi-Fi and tap \"Switch to Wi-Fi\" to reconnect on \(endpoint)."
-        }
-        return nil
+        return "Connect to the device over BLE or Wi-Fi first."
         #endif
     }
 

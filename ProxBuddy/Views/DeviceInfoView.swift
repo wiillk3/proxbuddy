@@ -182,11 +182,11 @@ struct DeviceInfoSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("DEVICE FIRMWARE").hackerText().font(.caption).opacity(0.8)
             if let entry = releaseEntry {
-                Text("Hosted release \(entry.releaseTag) matches this app’s pm3 client. Flash over Wi-Fi from GitHub, or pick local .elf files.")
+                Text("Hosted release \(entry.releaseTag) matches this app’s pm3 client. Flash it from GitHub over BLE or Wi-Fi, or pick local .elf files.")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             } else {
-                Text("Pick fullimage.elf and it flashes over Wi-Fi. Select bootrom.elf too to update both at once.")
+                Text("Pick fullimage.elf to flash the OS over BLE or Wi-Fi. Select bootrom.elf too to update both at once.")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
