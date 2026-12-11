@@ -10,7 +10,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-void pm3_ios_exit(int status);
+// noreturn, like libc exit(): pm3_ios_exit longjmps, ends the thread, or aborts.
+__attribute__((noreturn)) void pm3_ios_exit(int status);
 #ifdef __cplusplus
 }
 #endif

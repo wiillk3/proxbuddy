@@ -3,9 +3,11 @@
 //
 // The C client runs on the "pm3-libpm3" thread. libc exit() would take down
 // the whole iOS process (session log, in-flight dumps, UI). When a trap is
-// armed we longjmp back to pm3_open / pm3_console / pm3_close (or the helper
+// armed we longjmp back to pm3_open / pm3_console / pm3_flash (or the helper
 // main wrapper) instead. With no trap we pthread_exit the current thread
-// rather than the process; on the main thread we refuse to die at all.
+// rather than the process. The main thread cannot be ended that way, so there
+// we abort(): callers are compiled as if exit() never returns (see
+// pm3_ios_no_process_exit.h), so returning would run into unrelated code.
 //-----------------------------------------------------------------------------
 #define PM3_IOS_EXIT_IMPLEMENTATION
 #include "pm3_ios_exit.h"
@@ -13,6 +15,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 _Thread_local jmp_buf pm3_ios_exit_jmp;
 _Thread_local int pm3_ios_exit_armed;
@@ -33,11 +36,13 @@ void pm3_ios_exit(int status) {
         longjmp(pm3_ios_exit_jmp, 1);
     }
 
-    fprintf(stderr, "[libpm3] exit(%d) with no session trap; not terminating the process\n", status);
-    fflush(stderr);
     if (pthread_main_np()) {
-        return;
+        fprintf(stderr, "[libpm3] exit(%d) on the main thread with no session trap; aborting\n", status);
+        fflush(stderr);
+        abort();
     }
+    fprintf(stderr, "[libpm3] exit(%d) with no session trap; ending this thread, not the process\n", status);
+    fflush(stderr);
     pthread_exit((void *)(intptr_t)status);
 }
 

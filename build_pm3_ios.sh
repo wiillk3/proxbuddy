@@ -76,22 +76,33 @@ if [ -z "$PM3_SRC" ] || [ ! -d "$PM3_SRC/client" ]; then
 fi
 PM3_SRC="$(cd "$PM3_SRC" && pwd)"
 
-# Ensure we always restore the upstream CMakeLists.txt even if the script fails
+# Files the iOS patches touch in the Iceman clone. Checked for local edits
+# before patching, and restored afterwards by reversing only what we applied,
+# so uncommitted work in the clone is never thrown away.
+PM3_PATCHED_FILES=(
+    client/CMakeLists.txt
+    client/src/pm3.c
+    client/src/comms.c
+    client/src/cmdscript.c
+    client/src/proxmark3.c
+    client/include/pm3.h
+)
+APPLIED_PATCHES=()
+
+apply_pm3_patch() {
+    git -C "$PM3_SRC" apply "$1"
+    APPLIED_PATCHES+=("$1")
+}
+
 cleanup() {
-    if [ -d "$PM3_SRC/.git" ]; then
-        # Unapply in reverse order. Do not `checkout` proxmark3.c — that
-        # restores a static flash_pm3 that collides with flash.h.
-        git -C "$PM3_SRC" apply -R "$SCRIPT_DIR/patches/ios-pm3-startup-banner.patch" 2>/dev/null || true
-        git -C "$PM3_SRC" apply -R "$SCRIPT_DIR/patches/ios-pm3-python-no-os-exit.patch" 2>/dev/null || true
-        git -C "$PM3_SRC" apply -R "$SCRIPT_DIR/patches/ios-pm3-no-process-exit.patch" 2>/dev/null || true
-        git -C "$PM3_SRC" checkout -- \
-            client/CMakeLists.txt \
-            client/src/pm3.c \
-            client/src/comms.c \
-            client/src/cmdscript.c \
-            client/include/pm3.h \
-            2>/dev/null || true
-    fi
+    local i patch
+    for ((i = ${#APPLIED_PATCHES[@]} - 1; i >= 0; i--)); do
+        patch="${APPLIED_PATCHES[$i]}"
+        if ! git -C "$PM3_SRC" apply -R "$patch" 2>/dev/null; then
+            echo "WARNING: could not reverse $(basename "$patch") in $PM3_SRC." >&2
+            echo "         Check 'git -C $PM3_SRC status' and restore those files by hand." >&2
+        fi
+    done
 }
 trap cleanup EXIT
 
@@ -319,6 +330,15 @@ fi
 # Replaces the fragile sed approach — uses a committed patch file with
 # placeholder tokens for Python paths.
 
+if [ -d "$PM3_SRC/.git" ] && ! git -C "$PM3_SRC" diff --quiet HEAD -- "${PM3_PATCHED_FILES[@]}"; then
+    echo "ERROR: $PM3_SRC has uncommitted changes in files the iOS patches modify:"
+    git -C "$PM3_SRC" diff --stat HEAD -- "${PM3_PATCHED_FILES[@]}"
+    echo "Commit or stash them first. If they are only leftover ProxBuddy patches from"
+    echo "an interrupted build, restore them with:"
+    echo "  git -C \"$PM3_SRC\" checkout -- ${PM3_PATCHED_FILES[*]}"
+    exit 1
+fi
+
 echo "==> Applying iOS patch to CMakeLists.txt..."
 PATCH_SRC="$SCRIPT_DIR/patches/ios-shared-lib.patch"
 PATCH_TMP="$BUILD_DIR/ios-shared-lib.patched"
@@ -337,19 +357,19 @@ sed -e "s|@PYTHON_INC_DIR@|${PYTHON_INC_DIR}|g" \
     "$PATCH_SRC" > "$PATCH_TMP"
 
 # Apply the patch — will fail loudly if upstream CMakeLists has changed
-git -C "$PM3_SRC" apply "$PATCH_TMP"
+apply_pm3_patch "$PATCH_TMP"
 echo "==> Patch applied successfully."
 
 echo "==> Applying iOS no-process-exit patch..."
-git -C "$PM3_SRC" apply "$SCRIPT_DIR/patches/ios-pm3-no-process-exit.patch"
+apply_pm3_patch "$SCRIPT_DIR/patches/ios-pm3-no-process-exit.patch"
 echo "==> no-process-exit patch applied."
 
 echo "==> Applying iOS Python os._exit wrap patch..."
-git -C "$PM3_SRC" apply "$SCRIPT_DIR/patches/ios-pm3-python-no-os-exit.patch"
+apply_pm3_patch "$SCRIPT_DIR/patches/ios-pm3-python-no-os-exit.patch"
 echo "==> Python os._exit wrap applied."
 
 echo "==> Applying iOS startup-banner patch..."
-git -C "$PM3_SRC" apply "$SCRIPT_DIR/patches/ios-pm3-startup-banner.patch"
+apply_pm3_patch "$SCRIPT_DIR/patches/ios-pm3-startup-banner.patch"
 echo "==> startup-banner patch applied."
 
 # ── CMake configure ───────────────────────────────────────────────────────────
