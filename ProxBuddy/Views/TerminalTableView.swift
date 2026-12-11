@@ -14,7 +14,7 @@ struct TerminalTableView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITableView {
-        let tableView = UITableView(frame: .zero, style: .plain)
+        let tableView = FollowingTableView(frame: .zero, style: .plain)
         tableView.backgroundColor = .black
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .interactive
@@ -26,6 +26,9 @@ struct TerminalTableView: UIViewRepresentable {
 
         tableView.register(TerminalLineCell.self, forCellReuseIdentifier: TerminalLineCell.reuseIdentifier)
         tableView.delegate = context.coordinator
+        tableView.onLayout = { [weak coordinator = context.coordinator] in
+            coordinator?.pinToBottomIfFollowing()
+        }
 
         context.coordinator.setupDataSource(tableView: tableView)
         context.coordinator.bind(engine: engine)
@@ -35,6 +38,12 @@ struct TerminalTableView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITableView, context: Context) {
         context.coordinator.parent = self
+        if isAutoScrolling && !context.coordinator.wasFollowing {
+            // Re-engaged (jump button, sent command, tab switch): snap now
+            // rather than waiting for the next line of output.
+            context.coordinator.pinToBottom(force: true)
+        }
+        context.coordinator.wasFollowing = isAutoScrolling
         if context.coordinator.currentShowTimestamps != showTimestamps {
             context.coordinator.currentShowTimestamps = showTimestamps
             context.coordinator.reloadCurrentData()
@@ -51,6 +60,9 @@ struct TerminalTableView: UIViewRepresentable {
         private var appliedIDs: [UUID] = []
         private var cancellable: AnyCancellable?
         var currentShowTimestamps: Bool = false
+        var wasFollowing: Bool = true
+        private var lastPinnedContentHeight: CGFloat = -1
+        private var lastPinnedBoundsHeight: CGFloat = -1
         private var pendingFlush: DispatchWorkItem?
         private var pendingLines: [TerminalLine]?
 
@@ -124,9 +136,8 @@ struct TerminalTableView: UIViewRepresentable {
                 var snapshot = ds.snapshot()
                 snapshot.reconfigureItems([last])
                 ds.apply(snapshot, animatingDifferences: false) { [weak self] in
-                    guard let self, isAtBottom, !ids.isEmpty else { return }
-                    let ip = IndexPath(row: ids.count - 1, section: 0)
-                    self.tableView?.scrollToRow(at: ip, at: .bottom, animated: false)
+                    guard let self, isAtBottom else { return }
+                    self.pinToBottom(force: true)
                 }
                 return
             }
@@ -150,9 +161,8 @@ struct TerminalTableView: UIViewRepresentable {
 
             appliedIDs = ids
             ds.apply(snapshot, animatingDifferences: false) { [weak self] in
-                guard let self, isAtBottom, !ids.isEmpty else { return }
-                let ip = IndexPath(row: ids.count - 1, section: 0)
-                self.tableView?.scrollToRow(at: ip, at: .bottom, animated: false)
+                guard let self, isAtBottom else { return }
+                self.pinToBottom(force: true)
             }
         }
 
@@ -167,25 +177,70 @@ struct TerminalTableView: UIViewRepresentable {
             ds.apply(snapshot, animatingDifferences: false)
         }
 
-        func scrollToBottom() {
-            guard let ds = dataSource, let tv = tableView else { return }
-            let count = ds.snapshot().itemIdentifiers.count
-            guard count > 0 else { return }
-            let ip = IndexPath(row: count - 1, section: 0)
-            tv.scrollToRow(at: ip, at: .bottom, animated: true)
+        /// Offset that shows the last row flush with the bottom inset.
+        private func bottomOffset(_ sv: UIScrollView) -> CGFloat {
+            let inset = sv.adjustedContentInset
+            return max(-inset.top, sv.contentSize.height - sv.bounds.height + inset.bottom)
+        }
+
+        private func isUserScrolling(_ sv: UIScrollView) -> Bool {
+            sv.isTracking || sv.isDragging || sv.isDecelerating
+        }
+
+        /// Called from the table's layoutSubviews. Self-sizing rows settle
+        /// their real heights after the initial apply, and the keyboard or a
+        /// rotation changes bounds; both move the bottom without any user
+        /// input, so re-pin whenever either changes while following.
+        func pinToBottomIfFollowing() {
+            guard parent.isAutoScrolling, let tv = tableView else { return }
+            guard tv.contentSize.height != lastPinnedContentHeight
+                    || tv.bounds.height != lastPinnedBoundsHeight else { return }
+            pinToBottom(force: false)
+        }
+
+        func pinToBottom(force: Bool) {
+            guard let tv = tableView, !isUserScrolling(tv) else { return }
+            if force { tv.layoutIfNeeded() }
+            lastPinnedContentHeight = tv.contentSize.height
+            lastPinnedBoundsHeight = tv.bounds.height
+            let target = bottomOffset(tv)
+            if abs(tv.contentOffset.y - target) > 0.5 {
+                tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: target), animated: false)
+            }
         }
 
         // MARK: - UIScrollViewDelegate
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            let offset = scrollView.contentOffset.y
-            let maxOffset = scrollView.contentSize.height - scrollView.bounds.height
-            let isNearBottom = (maxOffset - offset) < 60
+            // Only the user's own finger may turn following on or off.
+            // Programmatic offset changes (new output, row heights settling,
+            // keyboard insets) used to land here too and could read as
+            // "more than 60pt from the bottom", silently stopping the follow.
+            guard isUserScrolling(scrollView) else { return }
+            let isNearBottom = (bottomOffset(scrollView) - scrollView.contentOffset.y) < 60
+            setFollowing(isNearBottom)
+        }
 
-            if parent.isAutoScrolling != isNearBottom {
-                DispatchQueue.main.async {
-                    self.parent.isAutoScrolling = isNearBottom
-                }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            let isNearBottom = (bottomOffset(scrollView) - scrollView.contentOffset.y) < 60
+            setFollowing(isNearBottom)
+            if isNearBottom { pinToBottom(force: false) }
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            guard !decelerate else { return }
+            scrollViewDidEndDecelerating(scrollView)
+        }
+
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            setFollowing(false)
+        }
+
+        private func setFollowing(_ value: Bool) {
+            guard parent.isAutoScrolling != value else { return }
+            wasFollowing = value
+            DispatchQueue.main.async {
+                self.parent.isAutoScrolling = value
             }
         }
 
@@ -195,6 +250,17 @@ struct TerminalTableView: UIViewRepresentable {
                   let hint = lineMap[id]?.hint else { return }
             parent.onHintTap(hint)
         }
+    }
+}
+
+// MARK: - Table view with a layout hook
+
+final class FollowingTableView: UITableView {
+    var onLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
     }
 }
 
