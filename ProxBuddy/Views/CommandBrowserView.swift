@@ -114,7 +114,7 @@ struct CommandPageView: View {
                     Label("No commands found", systemImage: "questionmark.circle")
                 } description: {
                     Text(commandPath.isEmpty
-                         ? "Connect a Proxmark5, or tap Try demo on the Devices tab."
+                         ? "Connect a Proxmark5 on the Devices tab."
                          : "\"\(commandPath)\" has no subcommands.")
                 } actions: {
                     Button("Retry") {
@@ -236,12 +236,8 @@ struct FavoriteChip: View {
         .onTapGesture {
             pressed = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { pressed = false }
-            if engine.isDemo {
-                appNav.browserPath = [.builder(fav.command)]
-            } else {
-                engine.sendCommand(fav.command)
-                appNav.selectedTab = AppNavigation.terminalTab
-            }
+            engine.sendCommand(fav.command)
+            appNav.selectedTab = AppNavigation.terminalTab
         }
         .contextMenu {
             Button {

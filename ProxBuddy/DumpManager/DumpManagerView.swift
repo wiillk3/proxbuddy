@@ -6,7 +6,6 @@ import MapKit
 @MainActor
 final class DumpManagerViewModel: ObservableObject {
     @Published var groups: [DumpGroup] = []
-    var showDemoSample = false
 
     private var allFiles: [DumpFile] = []
     private var lastKnownURLs: Set<URL> = []
@@ -45,7 +44,6 @@ final class DumpManagerViewModel: ObservableObject {
             }
 
         // Tag newly detected dumps with GPS coordinates if feature is enabled.
-        // Never tag the demo sample (it lives outside Documents/pm3).
         let enableGPS = UserDefaults.standard.bool(forKey: "enableGPSLocationTagging")
         if enableGPS {
             let pm3Path = pm3Dir.path
@@ -58,30 +56,20 @@ final class DumpManagerViewModel: ObservableObject {
             }
         }
 
-        var files = loaded
-        if showDemoSample, let demo = try? DemoSampleDump.dumpFile() {
-            files.insert(demo, at: 0)
-        }
-        files.sort { $0.modDate > $1.modDate }
+        let files = loaded.sorted { $0.modDate > $1.modDate }
 
         allFiles = files
-        groups = DumpGroup.group(files).map { group in
-            var g = group
-            g.isDemoSample = (g.id == DemoSampleDump.groupID)
-            return g
-        }
+        groups = DumpGroup.group(files)
         lastKnownURLs = Set(loaded.map(\.url))
     }
 
     func delete(_ file: DumpFile) {
-        if file.groupKey == DemoSampleDump.groupID { return }
         CardLocation.remove(for: file.url)
         try? FileManager.default.removeItem(at: file.url)
         refresh()
     }
 
     func delete(_ group: DumpGroup) {
-        if group.isDemoSample { return }
         group.files.forEach {
             CardLocation.remove(for: $0.url)
             try? FileManager.default.removeItem(at: $0.url)
@@ -134,12 +122,7 @@ struct DumpManagerView: View {
             }
         }
         .onAppear {
-            vm.showDemoSample = engine.isDemo
             vm.startWatching()
-        }
-        .onChange(of: engine.isDemo) { _, demo in
-            vm.showDemoSample = demo
-            vm.refresh()
         }
         .onDisappear { vm.stopWatching() }
     }
@@ -171,11 +154,8 @@ struct DumpManagerView: View {
                                 .buttonStyle(.plain)
                                 .contentShape(Rectangle())
                                 .contextMenu {
-                                    if !group.isDemoSample {
-                                        Button(role: .destructive) { vm.delete(group) } label: { Label("Delete All", systemImage: "trash") }
-                                    }
-                                    if !engine.isDemo,
-                                       let f = group.primaryFile,
+                                    Button(role: .destructive) { vm.delete(group) } label: { Label("Delete All", systemImage: "trash") }
+                                    if let f = group.primaryFile,
                                        let cmd = group.family.eloadCommand(file: f.baseName) {
                                         Button {
                                             engine.sendCommand(cmd)
@@ -230,14 +210,6 @@ struct DumpGroupRow: View {
                             .font(.system(.caption2, design: .monospaced))
                             .padding(.horizontal, 5).padding(.vertical, 2)
                             .background(Color.secondary.opacity(0.18))
-                            .clipShape(Capsule())
-                    }
-                    if group.isDemoSample {
-                        Text("DEMO")
-                            .font(.system(.caption2, design: .monospaced).weight(.bold))
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .foregroundStyle(.orange)
-                            .background(Color.orange.opacity(0.18))
                             .clipShape(Capsule())
                     }
                     if let loc = group.location {
@@ -333,14 +305,6 @@ struct DumpDetailView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(group.family.displayName).font(.headline).foregroundStyle(.primary)
-                    if group.isDemoSample {
-                        Text("DEMO")
-                            .font(.system(.caption2, design: .monospaced).weight(.bold))
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .foregroundStyle(.orange)
-                            .background(Color.orange.opacity(0.18))
-                            .clipShape(Capsule())
-                    }
                 }
                 if let dump = parsed {
                     Text(dump.cardLabel).font(.subheadline).foregroundStyle(.secondary)
@@ -572,10 +536,8 @@ struct FilesTabView: View {
                         }
                         .padding(.vertical, 8)
                         .contextMenu {
-                            if !group.isDemoSample {
-                                Button(role: .destructive) { vm.delete(file) } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
+                            Button(role: .destructive) { vm.delete(file) } label: {
+                                Label("Delete", systemImage: "trash")
                             }
                         }
                         if idx < group.files.count - 1 { Divider().background(Color.glassBorder) }
@@ -618,8 +580,7 @@ struct ActionsTabView: View {
                             ActionRowSpec(
                                 title: "Restore (gen1)",
                                 icon: "arrow.triangle.2.circlepath",
-                                color: .blue,
-                                disabled: engine.isDemo
+                                color: .blue
                             ) {
                                 engine.sendCommand("hf mf restore -f \(f.baseName)")
                                 appNav.selectedTab = AppNavigation.terminalTab
@@ -627,8 +588,7 @@ struct ActionsTabView: View {
                             ActionRowSpec(
                                 title: "Write (gen4 GTU)",
                                 icon: "square.and.pencil",
-                                color: .indigo,
-                                disabled: engine.isDemo
+                                color: .indigo
                             ) {
                                 engine.sendCommand("hf mf gload -f \(f.baseName)")
                                 appNav.selectedTab = AppNavigation.terminalTab
@@ -642,8 +602,7 @@ struct ActionsTabView: View {
                         title: "Delete All Files",
                         icon: "trash",
                         color: .red,
-                        role: .destructive,
-                        disabled: group.isDemoSample
+                        role: .destructive
                     ) {
                         vm.delete(group)
                     },
@@ -660,7 +619,7 @@ struct ActionsTabView: View {
     private func emulatorActionRows(file: DumpFile) -> [ActionRowSpec] {
         var rows: [ActionRowSpec] = []
         if let cmd = group.family.eloadCommand(file: file.baseName) {
-            rows.append(ActionRowSpec(title: "Load to Emulator", icon: "memorychip", color: .hackerGreen, disabled: engine.isDemo) {
+            rows.append(ActionRowSpec(title: "Load to Emulator", icon: "memorychip", color: .hackerGreen) {
                 if stubEmulator {
                     Task { _ = await engine.captureOutputSilent(cmd) }
                 } else {
@@ -672,8 +631,7 @@ struct ActionsTabView: View {
             rows.append(ActionRowSpec(
                 title: isSimulating ? "Stop Simulation" : "Simulate",
                 icon: isSimulating ? "stop.circle.fill" : "wave.3.right",
-                color: isSimulating ? .red : .orange,
-                disabled: engine.isDemo && !isSimulating
+                color: isSimulating ? .red : .orange
             ) {
                 if isSimulating {
                     engine.sendCommand("q")
@@ -695,7 +653,7 @@ struct ActionsTabView: View {
                 title: isCapturingEview ? "Reading…" : "View Emulator Memory",
                 icon: isCapturingEview ? "hourglass" : "doc.text.magnifyingglass",
                 color: .teal,
-                disabled: isCapturingEview || engine.isDemo
+                disabled: isCapturingEview
             ) {
                 guard !isCapturingEview, let cmd = group.family.eviewCommand else { return }
                 Task {

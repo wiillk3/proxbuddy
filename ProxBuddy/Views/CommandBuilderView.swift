@@ -260,7 +260,7 @@ private struct BuilderToolbar: ToolbarContent {
                 dismiss()
                 if autoSwitch { appNav.selectedTab = AppNavigation.terminalTab }
             }
-            .disabled(vm.isLoading || !vm.isSendable || engine.isDemo)
+            .disabled(vm.isLoading || !vm.isSendable)
         }
     }
 }
