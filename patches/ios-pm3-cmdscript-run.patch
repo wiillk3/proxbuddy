@@ -58,7 +58,7 @@
  
  int push_cmdscriptfile(char *path, bool stayafter);
 +int pm3_run_queued_cmdscripts(void);
- int flash_pm3(char *serial_port_name, uint8_t num_files, const char *filenames[], bool can_write_bl, bool force);
+ int flash_pm3(char *serial_port_name, uint8_t num_files, const char *filenames[], bool can_write_bl, bool force, bool fpga, bool bwm);
  const char *get_my_executable_path(void);
  const char *get_my_executable_directory(void);
 --- a/client/src/pm3.c

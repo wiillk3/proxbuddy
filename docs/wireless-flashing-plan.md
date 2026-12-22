@@ -6,6 +6,12 @@ later `bootrom.elf`) over BLE or Wi-Fi. BWM/ESP32 OTA is out of scope.
 > **Status (2026-09-17):** Wi-Fi flashing works end to end. BLE flashing was
 > parked here; it continued in `ble-flashing-plan.md` and merged upstream
 > 2026-12-09 (#3996).
+>
+> **Update (2026-12-21):** the app now follows upstream `pm3-flash-all`. After the
+> ELFs, `pm3_flash()` reconnects and updates the FPGA and the BWM from
+> `client/resources`, over BLE and Wi-Fi, so "BWM OTA is out of scope" and
+> "Wi-Fi-only" below are history. The BWM restart drops BLE;
+> `BLETransport.holdsLink` redials it while the client waits.
 
 Repos (local `wireless-device-flashing` branches, not pushed):
 

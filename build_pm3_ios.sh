@@ -486,6 +486,16 @@ if [ -d "$PM3_RES_SRC/resources" ]; then
     xattr -cr "$PM3_RES_DEST/pm3-resources" 2>/dev/null || true
 fi
 
+# pm3_flash() updates the PM5's FPGA and BWM from these after the OS flash and
+# reports the whole update as failed when one is missing.
+for f in fpga_pm5.bin fpga_pm5.sha512.txt \
+         proxmark5_ble_wifi_module.bin proxmark5_ble_wifi_module.sha512.txt; do
+    if [ ! -f "$PM3_RES_DEST/pm3-resources/$f" ]; then
+        echo "ERROR: $f is missing from $PM3_RES_SRC/resources"
+        exit 1
+    fi
+done
+
 # These two Lua modules are generated (gitignored in Iceman) by the desktop
 # Makefile. CMake declares the rules but does not attach them to the target,
 # so an iOS-only build never produces them — and `require('pm3_cmd')` fails.

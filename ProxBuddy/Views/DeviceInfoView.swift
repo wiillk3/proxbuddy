@@ -15,10 +15,10 @@ struct DeviceInfoSheet: View {
     @State private var statusReport = DeviceStatReport(sections: [])
     @State private var showImporter = false
     @State private var flashAlert: String?
-    @State private var isFlashing = false
     @State private var releaseEntry: FirmwareReleaseCatalog.Entry?
     @State private var releaseNotice: String?
-    @State private var unlockBootloader = false
+    @State private var includeBootrom = true
+    @State private var confirmUpdate = false
 
     var body: some View {
         NavigationStack {
@@ -79,6 +79,15 @@ struct DeviceInfoSheet: View {
                 Task { @MainActor in
                     await handlePickedFirmware(result)
                 }
+            }
+            .alert("Update device firmware?", isPresented: $confirmUpdate) {
+                Button("Update") {
+                    guard let entry = releaseEntry else { return }
+                    onHostedFlash(entry, includeBootrom)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Keep the PM5 charged and in range, and leave ProxBuddy open until the Terminal says it is finished. The device restarts and reconnects on its own along the way.")
             }
             .alert("Cannot flash", isPresented: Binding(
                 get: { flashAlert != nil },
@@ -182,11 +191,11 @@ struct DeviceInfoSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("DEVICE FIRMWARE").hackerText().font(.caption).opacity(0.8)
             if let entry = releaseEntry {
-                Text("Hosted release \(entry.releaseTag) matches this app’s pm3 client. Flash it from GitHub over BLE or Wi-Fi, or pick local .elf files.")
+                Text("Release \(entry.releaseTag) matches this app’s pm3 client. The update writes bootrom and OS, then brings the FPGA and the BWM up to date if they need it — the same as pm3-flash-all, over BLE or Wi-Fi.")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             } else {
-                Text("Pick fullimage.elf to flash the OS over BLE or Wi-Fi. Select bootrom.elf too to update both at once.")
+                Text("Pick fullimage.elf and bootrom.elf to flash them over BLE or Wi-Fi. The FPGA and the BWM are brought up to date after the OS.")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
@@ -195,35 +204,40 @@ struct DeviceInfoSheet: View {
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+            if session.flashState == .needsReflash {
+                Text("The last update stopped half way and the device is waiting in the bootloader. Run the update again.")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.yellow)
+            }
             if let reason = session.flashBlockedReason {
                 Text(reason)
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.yellow)
             }
 
-            Toggle(isOn: $unlockBootloader) {
+            Toggle(isOn: $includeBootrom) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Allow bootrom writes")
+                    Text("Include bootrom")
                         .font(.system(.caption, design: .monospaced))
-                    Text("Same as --unlock-bootloader. A failed bootrom write needs a computer (USB + Artery ISP) to recover.")
+                    Text("Off is the same as pm3-flash-fullimage. A failed bootrom write needs a computer (USB + Artery ISP) to recover.")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
             }
             .tint(.hackerGreen)
             .disabled(isFlashing)
+
             if releaseEntry != nil {
                 Button {
-                    guard let entry = releaseEntry else { return }
-                    onHostedFlash(entry, unlockBootloader)
+                    confirmUpdate = true
                 } label: {
-                    Label(flashReleaseLabel, systemImage: "arrow.down.circle")
+                    Label(isFlashing ? "Updating…" : "Update device firmware", systemImage: "arrow.down.circle")
                         .font(.system(.subheadline, design: .monospaced))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.hackerGreen)
-                .disabled(flashControlsDisabled)
+                .disabled(!session.canFlash)
             }
             Button {
                 showImporter = true
@@ -234,19 +248,13 @@ struct DeviceInfoSheet: View {
             }
             .buttonStyle(.bordered)
             .tint(.hackerGreen)
-            .disabled(flashControlsDisabled)
+            .disabled(!session.canFlash)
         }
         .liquidGlassCard()
         .task { await refreshReleaseOffer() }
     }
 
-    private var flashReleaseLabel: String {
-        unlockBootloader ? "Flash matching release (OS + bootrom)" : "Flash matching release"
-    }
-
-    private var flashControlsDisabled: Bool {
-        isFlashing || !session.isRunning || session.flashBlockedReason != nil
-    }
+    private var isFlashing: Bool { session.flashState == .flashing }
 
     private func statSectionCard(_ section: DeviceStatSection) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -286,8 +294,14 @@ struct DeviceInfoSheet: View {
     }
 
     private func refreshInfo() async {
-        isLoading = true
         error = nil
+        // A stopped client never prints the prompt the capture waits for.
+        guard session.isRunning else {
+            if session.flashState == .idle { error = "pm3 client is not running." }
+            isLoading = false
+            return
+        }
+        isLoading = true
 
         let ver = await session.engine.captureOutputSilent("hw version")
         let stat = await session.engine.captureOutputSilent("hw status")
@@ -296,9 +310,7 @@ struct DeviceInfoSheet: View {
         statusReport = DeviceStatParser.parse(stat)
 
         if ver.isEmpty && stat.isEmpty {
-            error = session.isRunning
-                ? "No response from hw version / hw status."
-                : "pm3 client is not running."
+            error = "No response from hw version / hw status."
         }
         if let soc = statusReport.batterySoC {
             session.noteGaugeSoC(soc)
@@ -341,8 +353,8 @@ struct DeviceInfoSheet: View {
             try? await Task.sleep(for: .milliseconds(400))
             // Caught here only to give a clearer message than the client's segment
             // check; the client decides for real from the ELF's PHDR addresses.
-            if unlockBootloader == false, staged.contains(where: FirmwareImages.looksLikeBootrom) {
-                flashAlert = "That looks like a bootrom image. Turn on \"Allow bootrom writes\" first, then flash again."
+            if includeBootrom == false, staged.contains(where: FirmwareImages.looksLikeBootrom) {
+                flashAlert = "That looks like a bootrom image. Turn on \"Include bootrom\" first, then flash again."
                 return
             }
             await runFlash(urls: staged)
@@ -356,12 +368,10 @@ struct DeviceInfoSheet: View {
     private func runFlash(urls: [URL]) async {
         guard !urls.isEmpty else { return }
         onFlashWillStart()
-        isFlashing = true
-        defer { isFlashing = false }
         await DeviceFlashCoordinator.flashLocal(
             session: session,
             urls: urls,
-            unlockBootloader: unlockBootloader
+            unlockBootloader: includeBootrom
         )
         await refreshInfo()
     }

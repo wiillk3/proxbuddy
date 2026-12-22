@@ -63,6 +63,18 @@ struct FirmwareReleaseCatalogTests {
         #expect(byCommit?.clientCommit == "83c3f81b1")
     }
 
+    @Test func entryWithoutCommitMatchesNothing() throws {
+        let json = sampleManifest
+            .replacingOccurrences(of: "Iceman/master/v4.21611-1177-g83c3f81b1", with: "Iceman/master/")
+            .replacingOccurrences(of: "\"client_commit\": \"83c3f81b1\"", with: "\"client_commit\": \"\"")
+        let manifest = try JSONDecoder().decode(FirmwareReleaseCatalog.Manifest.self, from: Data(json.utf8))
+        let entry = FirmwareReleaseCatalog.matchingEntry(
+            in: manifest,
+            clientGitVersion: "Iceman/master/v4.23346-1998-g3c6b7469b"
+        )
+        #expect(entry == nil)
+    }
+
     @Test func manifestURLsStartWithMainBranch() {
         let urls = FirmwareReleaseCatalog.manifestURLs()
         #expect(urls.first?.absoluteString.contains("/main/firmware/manifest.json") == true)

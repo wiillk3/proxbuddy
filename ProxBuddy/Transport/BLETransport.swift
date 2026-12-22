@@ -39,6 +39,11 @@ final class BLETransport: NSObject, ObservableObject {
     private var discoveryFlushWork: DispatchWorkItem?
     private static let rssiBucket = 5
 
+    /// Reconnect by ourselves when the link drops. Set for a firmware update: the
+    /// BWM restarts after its own upgrade, and the client keeps redialing the
+    /// loopback port until the device answers again.
+    var holdsLink = false
+
     let connectionEvents: AsyncStream<ConnectionState>
     private let connectionContinuation: AsyncStream<ConnectionState>.Continuation
 
@@ -73,7 +78,9 @@ final class BLETransport: NSObject, ObservableObject {
 
     /// pm3 engine wrote bytes -> send out over BLE to PM5
     private func writeToBLE(data: Data) {
-        guard !data.isEmpty else { return }
+        // With the link down these bytes are lost anyway. Queued, they would reach
+        // the device as a burst of stale commands once it is back.
+        guard !data.isEmpty, connectionState == .ready else { return }
         bleOutbox.append(data)
         pumpBLEOutbox()
     }
@@ -207,12 +214,49 @@ final class BLETransport: NSObject, ObservableObject {
 
     func connect(to discovered: DiscoveredPeripheral) {
         stopScanning()
+        holdsLink = false
         connectionState = .connecting
         connectedPeripheral = discovered.peripheral
         centralManager.connect(discovered.peripheral, options: nil)
     }
 
+    /// False if the link is not up within `timeout`.
+    func waitUntilReady(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while connectionState != .ready {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return true
+    }
+
+    /// Nobody waits on `connectionEvents` during a held link; an event left in
+    /// its buffer would be taken for the result of the next connect.
+    private func emit(_ state: ConnectionState) {
+        guard !holdsLink else { return }
+        _ = connectionContinuation.yield(state)
+    }
+
+    private func clearLinkState() {
+        dataCharacteristic = nil
+        nusTxCharacteristic = nil
+        nusRxCharacteristic = nil
+        batteryCharacteristic = nil
+        batteryLevel = nil
+        negotiatedMTU = 20
+        bleOutbox.removeAll()
+    }
+
+    /// A pending CoreBluetooth connect has no timeout, it completes when the
+    /// device advertises again.
+    private func reconnectHeldPeripheral() {
+        guard holdsLink, let peripheral = connectedPeripheral else { return }
+        connectionState = .connecting
+        centralManager.connect(peripheral, options: nil)
+    }
+
     func disconnect() {
+        holdsLink = false
         if let p = connectedPeripheral {
             centralManager.cancelPeripheralConnection(p)
         }
@@ -280,9 +324,16 @@ extension BLETransport: CBCentralManagerDelegate {
         error: Error?
     ) {
         MainActor.assumeIsolated {
+            if holdsLink {
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    reconnectHeldPeripheral()
+                }
+                return
+            }
             connectionState = .error
             connectedPeripheral = nil
-            _ = connectionContinuation.yield(.error)
+            emit(.error)
         }
     }
 
@@ -292,17 +343,15 @@ extension BLETransport: CBCentralManagerDelegate {
         error: Error?
     ) {
         MainActor.assumeIsolated {
+            clearLinkState()
+            if holdsLink {
+                reconnectHeldPeripheral()
+                return
+            }
             connectionState = .disconnected
             connectedPeripheral = nil
             connectedPeripheralName = nil
-            dataCharacteristic = nil
-            nusTxCharacteristic = nil
-            nusRxCharacteristic = nil
-            batteryCharacteristic = nil
-            batteryLevel = nil
-            negotiatedMTU = 20
-            bleOutbox.removeAll()
-            _ = connectionContinuation.yield(.disconnected)
+            emit(.disconnected)
         }
     }
 
@@ -315,8 +364,13 @@ extension BLETransport: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard error == nil, let services = peripheral.services else {
             MainActor.assumeIsolated {
+                if holdsLink, let held = connectedPeripheral {
+                    // Drop the link, didDisconnectPeripheral dials again.
+                    centralManager.cancelPeripheralConnection(held)
+                    return
+                }
                 connectionState = .error
-                _ = connectionContinuation.yield(.error)
+                emit(.error)
             }
             return
         }
@@ -324,6 +378,17 @@ extension BLETransport: CBPeripheralDelegate {
         for service in services {
             peripheral.discoverCharacteristics(nil, for: service)
         }
+    }
+
+    /// New BWM firmware may come back with another GATT table than the one iOS cached.
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        let rediscover = MainActor.assumeIsolated {
+            guard holdsLink else { return false }
+            clearLinkState()
+            connectionState = .discoveringServices
+            return true
+        }
+        if rediscover { peripheral.discoverServices(nil) }
     }
 
     nonisolated func peripheral(
@@ -356,7 +421,7 @@ extension BLETransport: CBPeripheralDelegate {
                 negotiatedMTU = max(20, payloadMTU + 3)
                 if connectionState != .ready {
                     connectionState = .ready
-                    _ = connectionContinuation.yield(.ready)
+                    emit(.ready)
                 }
             }
         }

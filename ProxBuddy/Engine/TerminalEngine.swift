@@ -101,6 +101,9 @@ final class TerminalEngine: ObservableObject {
     var isWaitingForPrompt: Bool { !promptWaiters.isEmpty }
     var isCollectingCapture: Bool { captureMode }
 
+    /// Client output kept aside while a flash runs, to work out how it ended.
+    private var recording: [String]?
+
     /// Last displayed row is an in-place `\r` update (`hf tune` bar, `hf search` spinner).
     private var lastLineIsLive = false
 
@@ -152,6 +155,8 @@ final class TerminalEngine: ObservableObject {
         if isLive && isEraseOrSpinnerFrame(trimmedClean) {
             return
         }
+
+        if !isLive { recording?.append(clean) }
 
         if captureMode {
             if isBarePrompt(clean) {
@@ -213,6 +218,13 @@ final class TerminalEngine: ObservableObject {
             }
             append(TerminalLine(raw: raw, timestamp: Date(), isInput: false))
         }
+    }
+
+    func startRecording() { recording = [] }
+
+    func stopRecording() -> [String] {
+        defer { recording = nil }
+        return recording ?? []
     }
 
     /// Sends `command --help`, shows it in the terminal, returns stripped output lines.

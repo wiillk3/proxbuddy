@@ -14,7 +14,11 @@ enum TransportMode: Hashable, Identifiable {
 }
 
 enum BWMWiFiParse {
-    /// Pulls host/port from `hw bwm wifi` output (`BWM on WiFi at …` / `pm3 -p tcp:…`).
+    /// Default of `pm5 bwm wifi on`.
+    static let defaultPort: UInt16 = 18888
+
+    /// Pulls host/port from `pm5 bwm wifi on` / `status` output
+    /// (`WiFi... connected, IP …` / `pm3 -p tcp:…`).
     static func endpoint(from lines: [String]) -> (host: String, port: UInt16)? {
         let text = lines.joined(separator: "\n")
         if let match = text.firstMatch(of: /tcp:([0-9A-Za-z._-]+):(\d+)/) {
@@ -23,11 +27,19 @@ enum BWMWiFiParse {
                 return (host, port)
             }
         }
-        if let match = text.firstMatch(of: /BWM on WiFi at ([0-9A-Za-z._-]+)/) {
-            return (String(match.1), 7777)
+        if let match = text.firstMatch(of: /connected, IP (\d+\.\d+\.\d+\.\d+)/) {
+            return (String(match.1), defaultPort)
         }
         return nil
     }
+}
+
+enum FlashState {
+    case idle
+    case flashing
+    /// The last flash stopped half way: the device waits in the bootloader, so
+    /// there is no console to reopen, but the link is kept for another try.
+    case needsReflash
 }
 
 /// One connected Proxmark — bundles runner, engine, and active transport together.
@@ -59,6 +71,7 @@ final class PM3Session: ObservableObject, Identifiable {
     @Published private(set) var statusMessage = "Stopped"
     @Published private(set) var batteryLevel: Int? = nil
     @Published private(set) var isTransportReady = false
+    @Published private(set) var flashState: FlashState = .idle
     private var gaugeSoC: Int?
 
     let runner = BinaryRunner()
@@ -74,7 +87,7 @@ final class PM3Session: ObservableObject, Identifiable {
         self.label = label
         self.wifiHost = UserDefaults.standard.string(forKey: Self.wifiHostKey) ?? ""
         let storedPort = UserDefaults.standard.integer(forKey: Self.wifiPortKey)
-        self.wifiPort = (1...65535).contains(storedPort) ? UInt16(storedPort) : 7777
+        self.wifiPort = (1...65535).contains(storedPort) ? UInt16(storedPort) : BWMWiFiParse.defaultPort
         self.wifiSSID = UserDefaults.standard.string(forKey: Self.wifiSSIDKey) ?? ""
         // `@Published` emits in `willSet`, so a sink that re-reads `runner.isRunning`
         // still sees the previous value. Use the published flag itself.
@@ -161,6 +174,10 @@ final class PM3Session: ObservableObject, Identifiable {
 
     /// Full boot — for BLE mode this is called only after BLE reaches .ready.
     func boot(scanHistory: ScanHistoryStore) async {
+        flashState = .idle
+        #if !targetEnvironment(simulator)
+        bleTransport.holdsLink = false
+        #endif
         engine.scanHistory = scanHistory
         runner.resetStream()
 
@@ -257,7 +274,7 @@ final class PM3Session: ObservableObject, Identifiable {
             engine.append(raw: "[!] Wi-Fi: SSID is required", isInput: false)
             return
         }
-        var parts = ["hw bwm wifi", "--ssid", Self.cliToken(ssid)]
+        var parts = ["pm5 bwm wifi on", "--ssid", Self.cliToken(ssid)]
         let pwd = wifiPassword
         if !pwd.isEmpty {
             parts += ["--pwd", Self.cliToken(pwd)]
@@ -289,6 +306,7 @@ final class PM3Session: ObservableObject, Identifiable {
 
     /// Terminate the running client (if any) then boot fresh.
     func restart(scanHistory: ScanHistoryStore) async {
+        flashState = .idle
         runner.terminate()
         #if !targetEnvironment(simulator)
         if case .ble = selectedTransportMode {
@@ -304,6 +322,7 @@ final class PM3Session: ObservableObject, Identifiable {
     }
 
     func terminate() {
+        flashState = .idle
         runner.terminate()
         #if !targetEnvironment(simulator)
         bleTransport.disconnect()
@@ -332,15 +351,19 @@ final class PM3Session: ObservableObject, Identifiable {
         return host.isEmpty ? nil : "tcp:\(host):\(wifiPort)"
     }
 
-    /// Pause the console, flash ARM ELFs over the current link, then reopen the console.
+    /// Flash can start: the client is up, or the device waits in the bootloader.
+    var canFlash: Bool {
+        flashBlockedReason == nil && (isRunning && flashState == .idle || flashState == .needsReflash)
+    }
+
+    /// Pause the console, run the `pm3-flash-all` steps over the current link, then
+    /// reopen the console. `libpm3` does the work: ELFs first, then the FPGA and the
+    /// BWM from the images bundled with the client, each only if it needs it.
     func flashFirmware(imageURLs: [URL], unlockBootloader: Bool) async {
-        guard isRunning || runner.processStatus == "Paused" else {
-            engine.append(raw: "[!] flash: connect to the device first", isInput: false)
-            return
-        }
-        // Backstop for the disabled button: never start a transfer on a link that
-        // can truncate it.
-        if let reason = flashBlockedReason {
+        // Backstop for the disabled button.
+        guard canFlash else {
+            let reason = flashBlockedReason
+                ?? (flashState == .flashing ? "an update is already running" : "connect to the device first")
             engine.append(raw: "[!] flash: \(reason)", isInput: false)
             return
         }
@@ -352,20 +375,47 @@ final class PM3Session: ObservableObject, Identifiable {
             return
         }
         let names = staged.map(\.lastPathComponent).joined(separator: ", ")
-        engine.append(raw: "[=] flashing \(names)\(unlockBootloader ? " (bootrom unlocked)" : "")", isInput: false)
+        engine.append(raw: "[=] flashing \(names), then checking FPGA and BWM", isInput: false)
 
+        flashState = .flashing
+        #if !targetEnvironment(simulator)
+        let overBLE = runner.isOnBLE
+        bleTransport.holdsLink = overBLE
+        #endif
         await runner.pauseConsole()
+        engine.startRecording()
+        var succeeded = true
         do {
             try await runner.flash(
                 images: staged.map { $0.path(percentEncoded: false) },
                 unlockBootloader: unlockBootloader
             )
-            engine.append(raw: "[+] flash finished — reconnecting client", isInput: false)
         } catch {
+            succeeded = false
             engine.append(raw: "[!] flash: \(error.localizedDescription)", isInput: false)
-            engine.append(raw: "[=] leave the device in bootrom (B+D on) and retry. Do not short-press into a half-written OS.", isInput: false)
         }
-        try? await Task.sleep(for: .seconds(2))
+        // The last output lines are still on their way through the stdout reader.
+        try? await Task.sleep(for: .seconds(1))
+        let outcome = FlashOutcome.resolve(succeeded: succeeded, output: engine.stopRecording())
+        engine.append(raw: outcome.message, isInput: false)
+
+        if outcome == .inBootloader {
+            flashState = .needsReflash
+            return
+        }
+
+        #if !targetEnvironment(simulator)
+        if overBLE {
+            guard await bleTransport.waitUntilReady(timeout: .seconds(30)) else {
+                engine.append(raw: "[!] BLE did not come back — reconnect from the Devices tab", isInput: false)
+                terminate()
+                return
+            }
+            bleTransport.holdsLink = false
+        }
+        #endif
+        try? await Task.sleep(for: .seconds(1))
         runner.resumeConsoleAfterFlash()
+        flashState = .idle
     }
 }

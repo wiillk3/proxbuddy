@@ -11,7 +11,7 @@ Public beta: [https://testflight.apple.com/join/vwP8HPkv](https://testflight.app
 
 The app ships a specific Iceman client build. Flash the PM5 to the same commit or commands can disagree with firmware.
 
-**In the app:** **Devices → Device Specs & Hardware Info → Flash matching release** downloads `fullimage.elf` (and optionally `bootrom.elf`) from the ProxBuddy GitHub Release that matches the bundled `pm3client` version. The index is `firmware/manifest.json` on `main`, published by `scripts/publish_firmware_release.sh`.
+**In the app:** **Devices → Device Specs & Hardware Info → Update device firmware** does what `pm3-flash-all` does, over BLE or Wi-Fi: it flashes `bootrom.elf` and `fullimage.elf` from the ProxBuddy GitHub Release that matches the bundled `pm3client` version, then updates the FPGA and the BWM from the images bundled with the client if they are out of date. Turn **Include bootrom** off for the `pm3-flash-fullimage` steps. The very first full flash of a PM5 has to be done over USB. The index is `firmware/manifest.json` on `main`, published by `scripts/publish_firmware_release.sh`.
 
 **1.1** adds Wi-Fi device flashing — publish matching PM5 firmware on GitHub first, then the IPA. Full runbook: [docs/firmware-release-testing.md](docs/firmware-release-testing.md).
 
@@ -22,7 +22,7 @@ The app ships a specific Iceman client build. Flash the PM5 to the same commit o
 - **Native terminal** — full pm3 client on device: history, ANSI color, auto-scroll.
 - **Command builder** — browse commands and options, then send the generated line to the terminal.
 - **Dump manager** — picks up `.bin` / `.json` / `.eml` dumps, shows sector keys and blocks, and can load or write them back through the client.
-- **PM5 radio** — BLE SPP to the BWM, or TCP to the BWM Wi-Fi server (`hw bwm wifi`, default port 7777). Scan and connect from the Devices tab.
+- **PM5 radio** — BLE SPP to the BWM, or TCP to the BWM Wi-Fi server (`pm5 bwm wifi on`, default port 18888). Scan and connect from the Devices tab.
 - **Scripts** — Lua and Python from the Iceman tree run on device (Python 3.13 via BeeWare).
 - **Optional GPS tags** — off by default; can attach location sidecars to dumps.
 
@@ -83,7 +83,7 @@ If Xcode’s **Install Python stdlib** phase fails with `rsync` / `(l)stat` / `i
 
 Open `ProxBuddy.xcodeproj` in Xcode and set your Team under Signing & Capabilities.
 
-- **Physical iPhone** — the app `dlopen`s `libpm3client.dylib` on a background thread. BLE relays the client UART to the PM5 SPP characteristic. Wi-Fi opens `tcp:host:port` the same way desktop `pm3 -p tcp:…` does (bring the BWM up first with `hw bwm wifi` over BLE or USB). Pick **PM5 BLE** or **Wi-Fi** on the Devices tab, then connect.
+- **Physical iPhone** — the app `dlopen`s `libpm3client.dylib` on a background thread. BLE relays the client UART to the PM5 SPP characteristic. Wi-Fi opens `tcp:host:port` the same way desktop `pm3 -p tcp:…` does (bring the BWM up first with `pm5 bwm wifi on` over BLE or USB). Pick **PM5 BLE** or **Wi-Fi** on the Devices tab, then connect.
 - **iOS Simulator** — plug a USB Proxmark into the Mac (RDV4 and PM5 tested; PM3 Easy should work). If the host `proxmark3` is not at `~/proxmark3`, Homebrew, or `/usr/local/bin`, set `SimulatorBoot.clientPath` in `ProxBuddy/Runner/SimulatorBoot.swift`.
 
 ## Contributing

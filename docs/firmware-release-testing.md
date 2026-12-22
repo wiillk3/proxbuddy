@@ -1,7 +1,7 @@
 # ProxBuddy 1.1 — firmware release then IPA
 
 Ship **1.1** with Wi-Fi device flashing. Firmware ELFs go on GitHub **first** so you
-can validate **Flash matching release** from a dev build; then archive and ship
+can validate **Update device firmware** from a dev build; then archive and ship
 the **1.1 IPA**.
 
 The pin is the **Iceman proxmark3 commit** in both `libpm3client` and the device
@@ -28,7 +28,7 @@ in `proxBuddy/patches/` and are applied only by `build_pm3_ios.sh`.
 1. Iceman master @ PM3_COMMIT
 2. build_pm3_ios.sh + Xcode → dev build on iPhone
 3. publish_firmware_release.sh --skip-ipa  →  v1.1 ELFs + manifest on GitHub
-4. Device: Flash matching release (Wi-Fi)  →  validate download + flash
+4. Device: Update device firmware        →  validate download + flash
 5. Archive ProxBuddy 1.1 IPA  →  attach to v1.1 release (or full publish with --ipa)
 ```
 
@@ -127,20 +127,26 @@ for a firmware-only retry or delete the draft release first.
 
 Requirements:
 
-- PM5 connected on **Wi-Fi** (Devices → Connection → Switch to Wi-Fi)
+- PM5 connected over **BLE** or **Wi-Fi**; test both, the BWM step restarts the link
+- A bootrom that can flash wirelessly (first full flash is always USB)
 - pm3 client running
 
 Steps:
 
 1. **Devices → Device Specs & Hardware Info**
 2. **DEVICE FIRMWARE** should show hosted release **v1.1**
-3. Leave **Allow bootrom writes** off → flash **OS only** first
-4. Tap **Flash matching release**
-5. **Terminal** — fetch, sha256 verify, flash progress, `[+] flash finished`
-6. **hw version** — new OS build
+3. First pass: turn **Include bootrom** off (same as `pm3-flash-fullimage`)
+4. Tap **Update device firmware** and confirm
+5. **Terminal** — fetch, sha256 verify, flash progress, `Checking FPGA...`,
+   `Checking BWM...`, `[+] update finished`
+6. **hw version** — new OS build and FPGA; **hw status** — BWM version
 
-Second pass (optional): enable **Allow bootrom writes**, flash again (OS + bootrom).
+Second pass: leave **Include bootrom** on (same as `pm3-flash-all`).
 Failed bootrom write → recover over USB (Artery ISP).
+
+To exercise the BWM restart, start from an older BWM: the step is skipped when the
+module already runs the bundled version. The FPGA and BWM images come from the app
+(`pm3-resources/`), not from the GitHub release.
 
 If **“No GitHub release for …”**:
 
@@ -200,7 +206,7 @@ in Phase 2, use **Phase 4** (`gh release upload`) instead.
 | proxmark3 clone | `~/d3v/proxmark/proxmark3` (Iceman master) |
 | Commit pin | `git rev-parse HEAD` at build + publish time |
 | Manifest URL | `https://raw.githubusercontent.com/wiillk3/proxbuddy/main/firmware/manifest.json` |
-| Flash in app | Device Specs → **Flash matching release** (Wi-Fi only) |
+| Flash in app | Device Specs → **Update device firmware** (BLE or Wi-Fi) |
 | IPA for flashing | Not used — only ELFs + manifest |
 
 ---
@@ -209,5 +215,4 @@ in Phase 2, use **Phase 4** (`gh release upload`) instead.
 
 - Edit Iceman `comms.c` (or other client files) by hand for ProxBuddy — use patches
 - Publish firmware from a different commit than the dylib in the 1.1 IPA
-- Flash over BLE only — Wi-Fi TCP required
-- Skip firmware publish and expect **Flash matching release** to work on stock devices
+- Skip firmware publish and expect **Update device firmware** to work on stock devices

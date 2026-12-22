@@ -63,7 +63,7 @@ enum RunnerError: Error, LocalizedError {
         case .dlopenFailed(let s): return "dlopen failed: \(s)"
         case .dlsymFailed(let s): return "dlsym failed: \(s)"
         case .tcpOpenFailed(let s): return "pm3 could not open \(s)"
-        case .flashUnavailable:  return "This client build has no pm3_flash — rebuild libpm3client from the wireless-device-flashing fork"
+        case .flashUnavailable:  return "This client build has no pm3_flash — rebuild libpm3client with build_pm3_ios.sh"
         case .flashFailed(let c): return "flash failed (status \(c))"
         }
     }
@@ -394,7 +394,8 @@ final class BinaryRunner: ObservableObject {
         processStatus = "Paused"
     }
 
-    /// Flash ARM firmware ELFs over the current connection string.
+    /// Flash ARM firmware ELFs over the current connection string. The client then
+    /// updates the FPGA and the BWM from its bundled images, as `pm3-flash-all` does.
     func flash(images: [String], unlockBootloader: Bool, force: Bool = false) async throws {
         guard !images.isEmpty else { throw RunnerError.flashFailed(Int32(-2)) }
 
@@ -408,9 +409,12 @@ final class BinaryRunner: ObservableObject {
                 let result: Int32 = images.withCStringArray { cStrings in
                     pm3Flash(port, cStrings, Int32(images.count), unlockBootloader, force)
                 }
+                fflush(nil)
                 continuation.resume(returning: result)
             }
             thread.name = "pm3-flash"
+            // Same as the console thread: the FPGA / BWM steps run client command code.
+            thread.stackSize = 8 * 1024 * 1024
             thread.qualityOfService = .userInitiated
             thread.start()
         }

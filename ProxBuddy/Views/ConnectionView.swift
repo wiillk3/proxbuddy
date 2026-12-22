@@ -218,8 +218,13 @@ private struct SessionCardView: View {
                 Divider().background(Color.glassBorder)
 
                 // Actions
-                if session.isTransportReady {
-                    if session.isRunning {
+                if session.flashState == .flashing {
+                    // No client controls: restarting it now would cut the update off.
+                    Label("Updating firmware — see Terminal", systemImage: "arrow.down.circle")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.yellow)
+                } else if session.isTransportReady || session.flashState == .needsReflash {
+                    if session.isRunning || session.flashState == .needsReflash {
                         Button {
                             showingInfoSession = session
                         } label: {
@@ -254,6 +259,7 @@ private struct SessionCardView: View {
                     } label: {
                         Label("Remove Device", systemImage: "trash")
                     }
+                    .disabled(session.flashState == .flashing)
                 }
             }
             .liquidGlassCard()
@@ -310,11 +316,11 @@ private struct BLEScannerSection: View {
                     }
                     Spacer()
                     Button("Disconnect") {
-                        session.bleTransport.disconnect()
-                        session.runner.terminate()
+                        session.terminate()
                     }
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.red)
+                    .disabled(session.flashState == .flashing)
                 }
                 .padding(8)
                 .background(Color.hackerGreen.opacity(0.08))
@@ -455,7 +461,7 @@ private struct WiFiSection: View {
                     .clipShape(Capsule())
             }
 
-            Text("Once the BWM is on Wi-Fi (hw bwm wifi over BLE or USB, once), skip BLE — Connect with the IP it printed. Default port 7777. No mDNS.")
+            Text("Once the BWM is on Wi-Fi (pm5 bwm wifi on, over BLE or USB, once), skip BLE — Connect with the IP it printed. Default port 18888.")
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(.secondary)
 
@@ -473,7 +479,7 @@ private struct WiFiSection: View {
                     .onSubmit {
                         Task { await session.connectWiFi(scanHistory: scanHistory) }
                     }
-                TextField("7777", text: portBinding)
+                TextField("18888", text: portBinding)
                     .textFieldStyle(.plain)
                     .font(.system(.footnote, design: .monospaced))
                     .keyboardType(.numberPad)
@@ -489,6 +495,7 @@ private struct WiFiSection: View {
                 }
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.red)
+                .disabled(session.flashState == .flashing)
             } else {
                 Button {
                     Task { await session.connectWiFi(scanHistory: scanHistory) }
@@ -533,7 +540,7 @@ private struct WiFiSection: View {
                 Button {
                     Task { await session.bringUpWiFi() }
                 } label: {
-                    Label("Join network (hw bwm wifi)", systemImage: "antenna.radiowaves.left.and.right")
+                    Label("Join network (pm5 bwm wifi on)", systemImage: "antenna.radiowaves.left.and.right")
                 }
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.hackerGreen)

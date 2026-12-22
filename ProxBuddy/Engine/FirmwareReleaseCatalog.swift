@@ -113,6 +113,8 @@ enum FirmwareReleaseCatalog {
             }
             if let wantCommit {
                 let have = entry.clientCommit.lowercased()
+                // Every string has the empty prefix: an entry without a commit matches nothing.
+                guard !have.isEmpty else { continue }
                 if have == wantCommit || have.hasPrefix(wantCommit) || wantCommit.hasPrefix(have) {
                     return entry
                 }
